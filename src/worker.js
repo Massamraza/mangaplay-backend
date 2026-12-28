@@ -1,150 +1,169 @@
 
-import express from 'express';
-import cors from 'cors';
-import helmet from 'helmet';
-
-import { httpServerHandler } from 'cloudflare:node';
-import { createServer } from 'node:http';
-
 import { providers, byId } from './providers/index.js';
 import { unique } from './providers/utils.js';
 
-const app = express();
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type'
+};
 
-// Security
-app.use(helmet());
-
-// CORS
-app.use(cors());
-
-// Health check
-app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    service: 'MangaPlay API',
-    providers: providers.map(p => p.id)
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json; charset=utf-8'
+    }
   });
-});
+}
 
-// Available sources
-app.get('/api/sources', (_req, res) => {
-  res.json(
-    providers.map(({ id, label, language }) => ({
-      id,
-      label,
-      language
-    }))
-  );
-});
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    const path = url.pathname;
 
-// Search manga
-app.get('/api/manga', async (req, res) => {
-  try {
-    const q = String(req.query.q || '').trim();
-
-    if (q.length > 100) {
-      return res.status(400).json({
-        error: 'Search query too long'
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: corsHeaders
       });
     }
 
-    const selected = req.query.source
-      ? providers.filter(p => p.id === req.query.source)
-      : providers;
+    if (request.method !== 'GET') {
+      return json({ error: 'Method not allowed' }, 405);
+    }
 
-    if (req.query.source && !selected.length) {
-      return res.status(404).json({
-        error: 'Unknown source'
+    // Health check
+    if (path === '/api/health') {
+      return json({
+        ok: true,
+        service: 'MangaPlay API',
+        providers: providers.map(p => p.id)
       });
     }
 
-    const results = await Promise.allSettled(
-      selected.map(p => p.search(q))
+    // Available sources
+    if (path === '/api/sources') {
+      return json(
+        providers.map(({ id, label, language }) => ({
+          id,
+          label,
+          language
+        }))
+      );
+    }
+
+    // Search manga
+    if (path === '/api/manga') {
+      try {
+        const q = String(url.searchParams.get('q') || '').trim();
+
+        if (q.length > 100) {
+          return json({ error: 'Search query too long' }, 400);
+        }
+
+        const source = url.searchParams.get('source');
+
+        const selected = source
+          ? providers.filter(p => p.id === source)
+          : providers;
+
+        if (source && !selected.length) {
+          return json({ error: 'Unknown source' }, 404);
+        }
+
+        const results = await Promise.allSettled(
+          selected.map(p => p.search(q))
+        );
+
+        const items = results.flatMap(r =>
+          r.status === 'fulfilled' ? r.value : []
+        );
+
+        const errors = results.flatMap((r, i) =>
+          r.status === 'rejected'
+            ? [{
+                source: selected[i].id,
+                message: 'Source unavailable right now'
+              }]
+            : []
+        );
+
+        return json({
+          items: unique(
+            items,
+            x => `${(x.title || '').toLowerCase()}|${x.language || ''}`
+          ),
+          errors
+        });
+
+      } catch {
+        return json({ error: 'Search failed' }, 500);
+      }
+    }
+
+    // Manga chapters
+    const chapterMatch = path.match(
+      /^\/api\/manga\/([^/]+)\/([^/]+)\/chapters$/
     );
 
-    const items = results.flatMap(r =>
-      r.status === 'fulfilled' ? r.value : []
-    );
+    if (chapterMatch) {
+      try {
+        const source = decodeURIComponent(chapterMatch[1]);
+        const id = decodeURIComponent(chapterMatch[2]);
 
-    const errors = results.flatMap((r, i) =>
-      r.status === 'rejected'
-        ? [{
-            source: selected[i].id,
-            message: 'Source unavailable right now'
-          }]
-        : []
-    );
+        const provider = byId(source);
 
-    res.json({
-      items: unique(
-        items,
-        x => `${(x.title || '').toLowerCase()}|${x.language || ''}`
-      ),
-      errors
-    });
+        if (!provider) {
+          return json({ error: 'Unknown source' }, 404);
+        }
 
-  } catch (error) {
-    res.status(500).json({
-      error: 'Search failed'
-    });
-  }
-});
+        return json({
+          items: await provider.chapters(id)
+        });
 
-// Manga chapters
-app.get('/api/manga/:source/:id/chapters', async (req, res) => {
-  try {
-    const p = byId(req.params.source);
-
-    if (!p) {
-      return res.status(404).json({
-        error: 'Unknown source'
-      });
+      } catch {
+        return json({
+          error: 'Could not load chapters from this source'
+        }, 502);
+      }
     }
 
-    const id = decodeURIComponent(req.params.id);
+    // Chapter pages
+    if (path === '/api/chapters/amascan/pages' ||
+        path.startsWith('/api/chapters/')) {
+      try {
+        const parts = path.split('/');
+        const source = parts[3];
 
-    res.json({
-      items: await p.chapters(id)
-    });
+        if (parts.length !== 5 || parts[4] !== 'pages') {
+          return json({ error: 'Not found' }, 404);
+        }
 
-  } catch (error) {
-    res.status(502).json({
-      error: 'Could not load chapters from this source'
-    });
-  }
-});
+        const provider = byId(source);
 
-// Chapter pages
-app.get('/api/chapters/:source/pages', async (req, res) => {
-  try {
-    const p = byId(req.params.source);
+        if (!provider) {
+          return json({ error: 'Unknown source' }, 404);
+        }
 
-    if (!p) {
-      return res.status(404).json({
-        error: 'Unknown source'
-      });
+        const id = url.searchParams.get('id') || '';
+
+        if (!id) {
+          return json({ error: 'Chapter id is required' }, 400);
+        }
+
+        return json({
+          items: await provider.pages(id)
+        });
+
+      } catch {
+        return json({
+          error: 'Could not load chapter pages from this source'
+        }, 502);
+      }
     }
 
-    const id = String(req.query.id || '');
-
-    if (!id) {
-      return res.status(400).json({
-        error: 'Chapter id is required'
-      });
-    }
-
-    res.json({
-      items: await p.pages(id)
-    });
-
-  } catch (error) {
-    res.status(502).json({
-      error: 'Could not load chapter pages from this source'
-    });
+    return json({ error: 'Not found' }, 404);
   }
-});
-
-// Cloudflare Worker handler
-const server = createServer(app);
-
-export default httpServerHandler(server);
+};
