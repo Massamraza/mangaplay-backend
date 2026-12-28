@@ -2,7 +2,6 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 
 import { httpServerHandler } from 'cloudflare:node';
 import { createServer } from 'node:http';
@@ -20,14 +19,6 @@ app.use(cors());
 
 // JSON
 app.use(express.json({ limit: '100kb' }));
-
-// Rate limiting
-app.use('/api', rateLimit({
-  windowMs: 60_000,
-  limit: 60,
-  standardHeaders: true,
-  legacyHeaders: false
-}));
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -90,12 +81,12 @@ app.get('/api/manga', async (req, res) => {
     res.json({
       items: unique(
         items,
-        x => `${x.title.toLowerCase()}|${x.language || ''}`
+        x => `${(x.title || '').toLowerCase()}|${x.language || ''}`
       ),
       errors
     });
 
-  } catch {
+  } catch (error) {
     res.status(500).json({
       error: 'Search failed'
     });
@@ -119,7 +110,7 @@ app.get('/api/manga/:source/:id/chapters', async (req, res) => {
       items: await p.chapters(id)
     });
 
-  } catch {
+  } catch (error) {
     res.status(502).json({
       error: 'Could not load chapters from this source'
     });
@@ -149,7 +140,7 @@ app.get('/api/chapters/:source/pages', async (req, res) => {
       items: await p.pages(id)
     });
 
-  } catch {
+  } catch (error) {
     res.status(502).json({
       error: 'Could not load chapter pages from this source'
     });
