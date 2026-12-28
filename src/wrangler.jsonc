@@ -3,6 +3,6 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mangaplay-backend",
   "main": "src/worker.js",
-  "compatibility_date": "2026-12-28",
+  "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"]
 }
