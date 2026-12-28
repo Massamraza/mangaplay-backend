@@ -17,9 +17,6 @@ app.use(helmet());
 // CORS
 app.use(cors());
 
-// JSON
-app.use(express.json({ limit: '100kb' }));
-
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({
