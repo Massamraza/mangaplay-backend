@@ -204,11 +204,15 @@ export default {
 
         const target = new URL(imageUrl);
 
-        // Only allow AGCScanlation manga page images
-        if (
-          target.hostname !== 'www.agcscanlation.it' ||
-          !/^\/[a-zA-Z0-9_-]+\/cap\.[0-9.]+\/[0-9]+\.(jpg|jpeg|png|webp)$/i.test(target.pathname)
-        ) {
+        // Only allow known manga image hosts and image file paths
+        const isAgcImage =
+          target.hostname === 'www.agcscanlation.it' &&
+          /^\/[a-zA-Z0-9_-]+\/cap\.[0-9.]+\/[0-9]+\.(jpg|jpeg|png|webp)$/i.test(target.pathname);
+        const isAceScansImage =
+          target.hostname === 'acescans.com' &&
+          /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
+
+        if (!isAgcImage && !isAceScansImage) {
           return json({
             error: 'Invalid image URL'
           }, 400);
@@ -230,7 +234,11 @@ export default {
         // Validate final redirect destination
         const finalUrl = new URL(upstream.url);
 
-        if (finalUrl.hostname !== 'www.agcscanlation.it') {
+        const finalHostAllowed =
+          (isAgcImage && finalUrl.hostname === 'www.agcscanlation.it') ||
+          (isAceScansImage && finalUrl.hostname === 'acescans.com');
+
+        if (!finalHostAllowed) {
           return json({
             error: 'Invalid image redirect'
           }, 502);
