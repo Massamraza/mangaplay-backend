@@ -16,6 +16,111 @@ function normalize(value = '') {
     .trim();
 }
 
+// Calculate spelling difference between two words.
+function levenshtein(a, b) {
+  const dp = Array.from(
+    { length: a.length + 1 },
+    () => []
+  );
+
+  for (let i = 0; i <= a.length; i++) {
+    dp[i][0] = i;
+  }
+
+  for (let j = 0; j <= b.length; j++) {
+    dp[0][j] = j;
+  }
+
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] +
+          (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+  }
+
+  return dp[a.length][b.length];
+}
+
+// Match words even when spelling is slightly incorrect.
+function fuzzyMatch(query, title) {
+  const queryWords = normalize(query)
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const titleWords = normalize(title)
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (!queryWords.length || !titleWords.length) {
+    return false;
+  }
+
+  return queryWords.every(word =>
+    titleWords.some(titleWord => {
+      if (
+        titleWord.includes(word) ||
+        word.includes(titleWord)
+      ) {
+        return true;
+      }
+
+      if (word.length < 4 || titleWord.length < 4) {
+        return false;
+      }
+
+      const distance = levenshtein(word, titleWord);
+      const allowed = word.length >= 8 ? 2 : 1;
+
+      return distance <= allowed;
+    })
+  );
+}
+
+// Score results to put the closest title first.
+function matchScore(query, title) {
+  const q = normalize(query);
+  const t = normalize(title);
+
+  if (!q || !t) return 0;
+  if (q === t) return 100;
+
+  if (t.includes(q)) return 95;
+  if (q.includes(t)) return 90;
+
+  const queryWords = q.split(/\s+/);
+  const titleWords = t.split(/\s+/);
+
+  let matched = 0;
+
+  for (const word of queryWords) {
+    const found = titleWords.some(titleWord => {
+      if (
+        titleWord.includes(word) ||
+        word.includes(titleWord)
+      ) {
+        return true;
+      }
+
+      if (word.length < 4 || titleWord.length < 4) {
+        return false;
+      }
+
+      return levenshtein(word, titleWord) <=
+        (word.length >= 8 ? 2 : 1);
+    });
+
+    if (found) matched++;
+  }
+
+  return Math.round(
+    (matched / queryWords.length) * 80
+  );
+}
+
 function titleFrom($, el) {
   const node = $(el);
 
@@ -129,30 +234,32 @@ export const acescans = {
   async search(q = '') {
     const query = clean(q);
     const normalizedQuery = normalize(query);
-    const words = normalizedQuery.split(/\s+/).filter(Boolean);
 
-    const searchTerms = query
-      ? [...new Set([
-          query,
-          words[0] || query
-        ])]
-      : [''];
+    if (!normalizedQuery) {
+      return [];
+    }
+
+    const words = normalizedQuery
+      .split(/\s+/)
+      .filter(Boolean);
+
+    const searchTerms = [
+      query,
+      ...words
+    ];
+
+    const uniqueTerms = [...new Set(searchTerms)];
 
     const results = [];
     const seen = new Set();
     let lastError;
 
-    for (const term of searchTerms) {
-      const candidates = term
-        ? [
-            `${base}/browse?search=${encodeURIComponent(term)}`,
-            `${base}/browse?q=${encodeURIComponent(term)}`,
-            `${base}/?s=${encodeURIComponent(term)}`
-          ]
-        : [
-            `${base}/browse`,
-            base
-          ];
+    for (const term of uniqueTerms) {
+      const candidates = [
+        `${base}/browse?search=${encodeURIComponent(term)}`,
+        `${base}/browse?q=${encodeURIComponent(term)}`,
+        `${base}/?s=${encodeURIComponent(term)}`
+      ];
 
       for (const url of candidates) {
         try {
@@ -178,17 +285,15 @@ export const acescans = {
             }
 
             const title = titleFrom($, el);
-            const normalizedTitle = normalize(title);
 
-            if (!title || normalizedTitle.length < 2) {
+            if (!title || normalize(title).length < 2) {
               return;
             }
 
-            // Every search word must occur in the actual title.
-            if (
-              normalizedQuery &&
-              !words.every(word => normalizedTitle.includes(word))
-            ) {
+            const score = matchScore(query, title);
+
+            // Reject unrelated manga.
+            if (score < 55) {
               return;
             }
 
@@ -199,23 +304,19 @@ export const acescans = {
               title,
               image: imageFrom($, el, result.url),
               source: this.id,
-              language: 'en'
+              language: 'en',
+              _score: score
             });
           });
-
-          // Stop after a candidate gives real matching results.
-          if (results.length) break;
 
         } catch (error) {
           lastError = error;
         }
       }
-
-      if (results.length) break;
     }
 
-    // Verify direct series page if catalogue search found nothing.
-    if (!results.length && normalizedQuery) {
+    // Try direct series URL if catalogue search finds nothing.
+    if (!results.length) {
       const slug = normalizedQuery.replace(/\s+/g, '-');
       const seriesUrl = `${base}/series/${slug}`;
 
@@ -229,11 +330,9 @@ export const acescans = {
           page$('title').text()
         );
 
-        const normalizedTitle = normalize(title);
-
         if (
           title &&
-          words.every(word => normalizedTitle.includes(word))
+          matchScore(query, title) >= 55
         ) {
           const image =
             page$('meta[property="og:image"]').attr('content') ||
@@ -244,7 +343,8 @@ export const acescans = {
             title: title.replace(/\s*[-|]\s*Ace Scans.*$/i, ''),
             image: absolute(image, page.url),
             source: this.id,
-            language: 'en'
+            language: 'en',
+            _score: matchScore(query, title)
           });
         }
       } catch (error) {
@@ -256,7 +356,9 @@ export const acescans = {
       throw lastError;
     }
 
-    return results;
+    results.sort((a, b) => b._score - a._score);
+
+    return results.map(({ _score, ...item }) => item);
   },
 
   async chapters(mangaId) {
@@ -279,9 +381,14 @@ export const acescans = {
 
       seen.add(id);
 
-      const title =
-        titleFrom($, el) ||
-        id.split('/').pop().replace(/-/g, ' ');
+      const chapterSlug = id.split('/').pop();
+      const chapterNumber = chapterSlug.match(
+        /chapter-(\d+(?:\.\d+)?)/i
+      );
+
+      const title = chapterNumber
+        ? `Chapter ${chapterNumber[1]}`
+        : titleFrom($, el);
 
       results.push({
         id,
