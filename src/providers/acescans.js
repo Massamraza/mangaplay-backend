@@ -8,8 +8,17 @@ function clean(value = '') {
   return String(value).replace(/\s+/g, ' ').trim();
 }
 
+function normalize(value = '') {
+  return clean(value)
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 function titleFrom($, el) {
   const node = $(el);
+
   return clean(
     node.find('[title]').first().attr('title') ||
     node.find('h1,h2,h3,h4,[class*="title"]').first().text() ||
@@ -19,6 +28,7 @@ function titleFrom($, el) {
 
 function imageFrom($, el, pageUrl) {
   const node = $(el).find('img').first();
+
   const src =
     node.attr('data-src') ||
     node.attr('data-lazy-src') ||
@@ -30,6 +40,7 @@ function imageFrom($, el, pageUrl) {
 
 function extractNextData(html) {
   const found = [];
+
   const patterns = [
     /self\.__next_f\.push\(\s*\[\s*\d+\s*,\s*"((?:\\.|[^"\\])*)"\s*\]\s*\)/g,
     /<script[^>]+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/gi
@@ -56,6 +67,7 @@ function findImageUrls(html, pageUrl) {
 
   $('img').each((_, el) => {
     const node = $(el);
+
     const raw =
       node.attr('data-src') ||
       node.attr('src') ||
@@ -116,87 +128,95 @@ export const acescans = {
 
   async search(q = '') {
     const query = clean(q);
+    const normalizedQuery = normalize(query);
+    const words = normalizedQuery.split(/\s+/).filter(Boolean);
 
-    const candidates = query
-      ? [
-          `${base}/browse?search=${encodeURIComponent(query)}`,
-          `${base}/browse?q=${encodeURIComponent(query)}`,
-          `${base}/?s=${encodeURIComponent(query)}`
-        ]
-      : [
-          `${base}/browse`,
-          base
-        ];
+    const searchTerms = query
+      ? [...new Set([
+          query,
+          words[0] || query
+        ])]
+      : [''];
 
-    let html = '';
-    let pageUrl = '';
-    let lastError;
-
-    for (const url of candidates) {
-      try {
-        const result = await getPage(url, headers);
-        html = result.html;
-        pageUrl = result.url;
-
-        if (html) break;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-
-    if (!html) {
-      throw lastError ||
-        new Error('AceScans search page unavailable');
-    }
-
-    const $ = parse(html);
     const results = [];
     const seen = new Set();
+    let lastError;
 
-    $('a[href*="/series/"]').each((_, el) => {
-      const href = absolute(
-        $(el).attr('href'),
-        pageUrl
-      );
+    for (const term of searchTerms) {
+      const candidates = term
+        ? [
+            `${base}/browse?search=${encodeURIComponent(term)}`,
+            `${base}/browse?q=${encodeURIComponent(term)}`,
+            `${base}/?s=${encodeURIComponent(term)}`
+          ]
+        : [
+            `${base}/browse`,
+            base
+          ];
 
-      if (
-        !href ||
-        /\/chapter-/i.test(href) ||
-        seen.has(href)
-      ) {
-        return;
+      for (const url of candidates) {
+        try {
+          const result = await getPage(url, headers);
+
+          if (!result.html) continue;
+
+          const $ = parse(result.html);
+
+          $('a[href*="/series/"]').each((_, el) => {
+            const href = absolute(
+              $(el).attr('href'),
+              result.url
+            );
+
+            if (
+              !href ||
+              !href.startsWith(`${base}/series/`) ||
+              /\/chapter-/i.test(href) ||
+              seen.has(href)
+            ) {
+              return;
+            }
+
+            const title = titleFrom($, el);
+            const normalizedTitle = normalize(title);
+
+            if (!title || normalizedTitle.length < 2) {
+              return;
+            }
+
+            // Every search word must occur in the actual title.
+            if (
+              normalizedQuery &&
+              !words.every(word => normalizedTitle.includes(word))
+            ) {
+              return;
+            }
+
+            seen.add(href);
+
+            results.push({
+              id: href,
+              title,
+              image: imageFrom($, el, result.url),
+              source: this.id,
+              language: 'en'
+            });
+          });
+
+          // Stop after a candidate gives real matching results.
+          if (results.length) break;
+
+        } catch (error) {
+          lastError = error;
+        }
       }
 
-      const title = titleFrom($, el);
+      if (results.length) break;
+    }
 
-      if (!title || title.length < 2) return;
-
-      if (
-        query &&
-        !title.toLowerCase().includes(query.toLowerCase())
-      ) {
-        return;
-      }
-
-      seen.add(href);
-
-      results.push({
-        id: href,
-        title,
-        image: imageFrom($, el, pageUrl),
-        source: this.id,
-        language: 'en'
-      });
-    });
-
-    // Fallback: verify the direct series page when search has no result.
-    if (!results.length && query) {
-      const slug = query
-        .toLowerCase()
-        .replace(/['’]/g, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '');
-
+    // Verify direct series page if catalogue search found nothing.
+    if (!results.length && normalizedQuery) {
+      const slug = normalizedQuery.replace(/\s+/g, '-');
       const seriesUrl = `${base}/series/${slug}`;
 
       try {
@@ -209,22 +229,18 @@ export const acescans = {
           page$('title').text()
         );
 
-        const normalizedTitle = title
-          .toLowerCase()
-          .replace(/['’]/g, '')
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '');
+        const normalizedTitle = normalize(title);
 
         if (
           title &&
-          normalizedTitle.includes(slug)
+          words.every(word => normalizedTitle.includes(word))
         ) {
           const image =
             page$('meta[property="og:image"]').attr('content') ||
             imageFrom(page$, page$('body').first(), page.url);
 
           results.push({
-            id: seriesUrl,
+            id: page.url,
             title: title.replace(/\s*[-|]\s*Ace Scans.*$/i, ''),
             image: absolute(image, page.url),
             source: this.id,
@@ -232,8 +248,12 @@ export const acescans = {
           });
         }
       } catch (error) {
-        // Direct series page was unavailable.
+        lastError = error;
       }
+    }
+
+    if (!results.length && lastError) {
+      throw lastError;
     }
 
     return results;
@@ -253,10 +273,7 @@ export const acescans = {
     const seen = new Set();
 
     $('a[href*="/chapter-"]').each((_, el) => {
-      const id = absolute(
-        $(el).attr('href'),
-        url
-      );
+      const id = absolute($(el).attr('href'), url);
 
       if (!id || seen.has(id)) return;
 
