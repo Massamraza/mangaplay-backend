@@ -3,33 +3,134 @@ import { getPage, parse, absolute } from './utils.js';
 
 const base = 'https://www.agcscanlation.it';
 
+function clean(value = '') {
+  return String(value).replace(/\s+/g, ' ').trim();
+}
+
+function normalize(value = '') {
+  return clean(value)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function levenshtein(a, b) {
+  const dp = Array.from(
+    { length: a.length + 1 },
+    () => []
+  );
+
+  for (let i = 0; i <= a.length; i++) {
+    dp[i][0] = i;
+  }
+
+  for (let j = 0; j <= b.length; j++) {
+    dp[0][j] = j;
+  }
+
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] +
+          (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+  }
+
+  return dp[a.length][b.length];
+}
+
+function wordMatches(a, b) {
+  if (a === b || a.includes(b) || b.includes(a)) {
+    return true;
+  }
+
+  if (a.length < 4 || b.length < 4) {
+    return false;
+  }
+
+  return levenshtein(a, b) <=
+    (a.length >= 8 ? 2 : 1);
+}
+
+function matchScore(query, title) {
+  const q = normalize(query);
+  const t = normalize(title);
+
+  if (!q || !t) return 0;
+  if (q === t) return 100;
+  if (t.includes(q)) return 95;
+  if (q.includes(t)) return 90;
+
+  const queryWords = q.split(/\s+/);
+  const titleWords = t.split(/\s+/);
+
+  let matched = 0;
+
+  for (const word of queryWords) {
+    if (titleWords.some(titleWord =>
+      wordMatches(word, titleWord)
+    )) {
+      matched++;
+    }
+  }
+
+  return Math.round(
+    matched / queryWords.length * 80
+  );
+}
+
 export const agcscanlation = {
   id: 'agcscanlation',
   label: 'AGCScanlation',
   language: 'it',
 
-  // SEARCH MANGA
+  // SEARCH MANGA WITH SMART MATCHING
   async search(q = '') {
-    const { html, url } = await getPage(`${base}/serie.php`);
-    const $ = parse(html);
+    const { html, url } = await getPage(
+      `${base}/serie.php`
+    );
 
-    return $('div.containerprogetti > div.manga > a')
-      .map((_, el) => ({
-        id: absolute($(el).attr('href'), url),
-        title: $(el)
-          .find('.nomeserie span')
-          .first()
-          .text()
-          .trim(),
-        source: this.id,
-        language: 'it'
-      }))
+    const $ = parse(html);
+    const query = clean(q);
+
+    const allManga = $('div.containerprogetti > div.manga > a')
+      .map((_, el) => {
+        const node = $(el);
+
+        return {
+          id: absolute(node.attr('href'), url),
+          title: clean(
+            node.find('.nomeserie span').first().text() ||
+            node.attr('title') ||
+            node.text()
+          ),
+          source: this.id,
+          language: 'it'
+        };
+      })
       .get()
-      .filter(x =>
-        x.id &&
-        x.title &&
-        x.title.toLowerCase().includes(q.toLowerCase())
-      );
+      .filter(item => item.id && item.title);
+
+    // Empty query: return catalogue.
+    if (!normalize(query)) {
+      return allManga;
+    }
+
+    // Score and rank actual catalogue entries.
+    return allManga
+      .map(item => ({
+        ...item,
+        score: matchScore(query, item.title)
+      }))
+      .filter(item => item.score >= 55)
+      .sort((a, b) => b.score - a.score)
+      .map(({ score, ...item }) => item);
   },
 
   // GET CHAPTERS
@@ -66,7 +167,7 @@ export const agcscanlation = {
 
     const images = [];
 
-    // 1. Extract image URLs already present in the HTML
+    // 1. Extract image URLs already present in HTML.
     $('img, source, a[href]').each((_, el) => {
       const node = $(el);
 
@@ -104,7 +205,7 @@ export const agcscanlation = {
       }
     });
 
-    // 2. Discover numbered JPG pages
+    // 2. Discover numbered JPG pages.
     const prefix =
       `${base}/${mangaName}/cap.${chapterNumber}/`;
 
@@ -117,7 +218,6 @@ export const agcscanlation = {
           redirect: 'follow'
         });
 
-        // Fallback for servers that do not support HEAD
         if (
           response.status === 405 ||
           response.status === 403
