@@ -358,37 +358,60 @@ export const adonisfansub = {
 
     const $ = parse(html);
     const images = [];
+    const seen = new Set();
 
-    function addImage(candidate) {
-      if (!candidate) return;
+    // Extract Google Drive image ID.
+    function getDriveId(value) {
+      if (!value) return '';
 
-      const image = absolute(
-        String(candidate)
-          .replace(/&amp;/g, '&')
-          .trim(),
-        url
+      const input = String(value)
+        .replace(/&amp;/g, '&')
+        .replace(/\\\//g, '/');
+
+      // Googleusercontent direct image.
+      const direct = input.match(
+        /lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/i
       );
 
-      if (!image) return;
+      if (direct) return direct[1];
 
+      // Google Drive thumbnail or file URL.
       try {
-        const parsed = new URL(image);
+        const parsed = new URL(
+          input.startsWith('//')
+            ? `https:${input}`
+            : input,
+          url
+        );
 
         if (
-          !['https:', 'http:'].includes(parsed.protocol)
-        ) return;
+          parsed.hostname === 'drive.google.com' ||
+          parsed.hostname === 'www.drive.google.com'
+        ) {
+          const id =
+            parsed.searchParams.get('id') ||
+            parsed.pathname.match(/\/d\/([^/]+)/)?.[1];
 
-        if (
-          /logo|avatar|icon|emoji|profile/i.test(
-            parsed.pathname
-          )
-        ) return;
-
-        images.push(image);
+          if (id) return id;
+        }
       } catch {}
+
+      return '';
     }
 
-    // Check all possible image attributes.
+    function addImage(value) {
+      const id = getDriveId(value);
+
+      if (!id || seen.has(id)) return;
+
+      seen.add(id);
+
+      images.push(
+        `https://lh3.googleusercontent.com/d/${id}`
+      );
+    }
+
+    // Search image attributes.
     $('img').each((_, el) => {
       const node = $(el);
 
@@ -402,50 +425,45 @@ export const adonisfansub = {
         'data-cfsrc',
         'data-echo',
         'data-lazyload',
-        'data-flickity-lazyload'
+        'data-flickity-lazyload',
+        'srcset',
+        'data-srcset'
       ];
 
       for (const attr of attributes) {
-        addImage(node.attr(attr));
-      }
+        const value = node.attr(attr);
 
-      // Check srcset candidates.
-      const srcsets = [
-        node.attr('srcset'),
-        node.attr('data-srcset')
-      ];
+        if (!value) continue;
 
-      for (const srcset of srcsets) {
-        if (!srcset) continue;
-
-        for (const item of srcset.split(',')) {
-          addImage(
-            item.trim().split(/\s+/)[0]
-          );
+        if (
+          attr === 'srcset' ||
+          attr === 'data-srcset'
+        ) {
+          for (const item of value.split(',')) {
+            addImage(
+              item.trim().split(/\s+/)[0]
+            );
+          }
+        } else {
+          addImage(value);
         }
       }
+    });
 
-      // Check parent image link.
+    // Extract embedded Googleusercontent URLs.
+    const matches = html.match(
+      /https?:\\?\/\\?\/lh3\.googleusercontent\.com\\?\/d\\?\/[a-zA-Z0-9_-]+/gi
+    ) || [];
+
+    for (const match of matches) {
       addImage(
-        node.parent('a').attr('href')
+        match.replace(/\\\//g, '/')
       );
-    });
+    }
 
-    // Check image links directly.
-    $('a[href]').each((_, el) => {
-      const href = $(el).attr('href');
-
-      if (
-        href &&
-        /drive\.google\.com|\.jpe?g|\.png|\.webp/i.test(href)
-      ) {
-        addImage(href);
-      }
-    });
-
-    // Check Google Drive URLs embedded in HTML.
+    // Extract Google Drive thumbnail URLs.
     const driveMatches = html.match(
-      /https?:\\?\/\\?\/drive\.google\.com\\?\/(?:thumbnail|uc)[^"'\\\s<>]+/gi
+      /https?:\\?\/\\?\/drive\.google\.com\\?\/thumbnail\?[^"'\\\s<>]+/gi
     ) || [];
 
     for (const match of driveMatches) {
@@ -454,14 +472,12 @@ export const adonisfansub = {
       );
     }
 
-    const uniqueImages = [...new Set(images)];
-
-    if (!uniqueImages.length) {
+    if (!images.length) {
       throw new Error(
-        'No reader images found in Adonis Fansub chapter'
+        'No Google reader images found in this chapter'
       );
     }
 
-    return uniqueImages;
+    return images;
   }
 };
