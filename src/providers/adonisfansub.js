@@ -2,6 +2,7 @@
 import { getPage, parse, absolute } from './utils.js';
 
 const base = 'https://manga.adonisfansub.com';
+
 const headers = {
   referer: `${base}/`,
   'user-agent': 'Mozilla/5.0'
@@ -16,6 +17,7 @@ function normalize(value = '') {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -43,6 +45,23 @@ function levenshtein(a, b) {
   return dp[a.length][b.length];
 }
 
+function wordMatches(a, b) {
+  if (
+    a === b ||
+    a.includes(b) ||
+    b.includes(a)
+  ) {
+    return true;
+  }
+
+  if (a.length < 4 || b.length < 4) {
+    return false;
+  }
+
+  return levenshtein(a, b) <=
+    (a.length >= 8 ? 2 : 1);
+}
+
 function scoreMatch(query, title) {
   const q = normalize(query);
   const t = normalize(title);
@@ -58,20 +77,16 @@ function scoreMatch(query, title) {
   let matched = 0;
 
   for (const word of queryWords) {
-    const found = titleWords.some(other => {
-      if (word === other || word.includes(other) ||
-          other.includes(word)) return true;
-
-      if (word.length < 4 || other.length < 4) return false;
-
-      return levenshtein(word, other) <=
-        (word.length >= 8 ? 2 : 1);
-    });
-
-    if (found) matched++;
+    if (titleWords.some(other =>
+      wordMatches(word, other)
+    )) {
+      matched++;
+    }
   }
 
-  return Math.round(matched / queryWords.length * 80);
+  return Math.round(
+    matched / queryWords.length * 80
+  );
 }
 
 function getTitle($, el) {
@@ -98,9 +113,30 @@ function getImage($, el, pageUrl) {
   return absolute(src, pageUrl);
 }
 
-function validSeriesUrl(url) {
-  return url.startsWith(`${base}/`) &&
-    !/\/chapter-|\/manga\/list-mode|\/page\/\d+/i.test(url);
+function isMangaUrl(id) {
+  try {
+    const url = new URL(id);
+
+    return (
+      url.origin === base &&
+      /^\/manga\/[^/]+\/?$/i.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isChapterUrl(id) {
+  try {
+    const url = new URL(id);
+
+    return (
+      url.origin === base &&
+      /-bolum-[\w.-]+\/?$/i.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const adonisfansub = {
@@ -108,6 +144,7 @@ export const adonisfansub = {
   label: 'Adonis Fansub',
   language: 'tr',
 
+  // SEARCH MANGA
   async search(q = '') {
     const query = clean(q);
 
@@ -126,7 +163,11 @@ export const adonisfansub = {
 
     for (const searchUrl of searchUrls) {
       try {
-        const { html, url } = await getPage(searchUrl, headers);
+        const { html, url } = await getPage(
+          searchUrl,
+          headers
+        );
+
         if (!html) continue;
 
         const $ = parse(html);
@@ -146,17 +187,20 @@ export const adonisfansub = {
             const node = $(el);
 
             const link =
-              node.find('a[href*="/series/"]').first().attr('href') ||
-              node.find('a[href*="/manga/"]').first().attr('href') ||
-              node.find('a[href]').first().attr('href');
+              node.find('a[href*="/manga/"]')
+                .first().attr('href') ||
+              node.find('a[href]')
+                .first().attr('href');
 
             const id = absolute(link, url);
 
-            if (!id || !validSeriesUrl(id)) return;
+            if (!id || !isMangaUrl(id)) return;
 
             const title = getTitle($, el);
 
-            if (!title || normalize(title).length < 2) return;
+            if (!title || normalize(title).length < 2) {
+              return;
+            }
 
             const score = query
               ? scoreMatch(query, title)
@@ -177,11 +221,14 @@ export const adonisfansub = {
           });
         }
 
-        // Also inspect series links directly.
-        $('a[href]').each((_, el) => {
-          const id = absolute($(el).attr('href'), url);
+        // Direct manga links as a fallback.
+        $('a[href*="/manga/"]').each((_, el) => {
+          const id = absolute(
+            $(el).attr('href'),
+            url
+          );
 
-          if (!id || !validSeriesUrl(id)) return;
+          if (!id || !isMangaUrl(id)) return;
 
           const title = clean(
             $(el).attr('title') ||
@@ -189,7 +236,9 @@ export const adonisfansub = {
             $(el).text()
           );
 
-          if (!title || normalize(title).length < 2) return;
+          if (!title || normalize(title).length < 2) {
+            return;
+          }
 
           const score = query
             ? scoreMatch(query, title)
@@ -216,7 +265,9 @@ export const adonisfansub = {
       }
     }
 
-    if (!results.size && lastError) throw lastError;
+    if (!results.size && lastError) {
+      throw lastError;
+    }
 
     const items = [...results.values()];
 
@@ -227,55 +278,83 @@ export const adonisfansub = {
     return items.map(({ _score, ...item }) => item);
   },
 
+  // GET CHAPTERS
   async chapters(mangaId) {
     const mangaUrl = absolute(mangaId, base);
 
-    if (!validSeriesUrl(mangaUrl)) {
-      throw new Error('Invalid Adonis Fansub manga URL');
+    if (!isMangaUrl(mangaUrl)) {
+      throw new Error(
+        'Invalid Adonis Fansub manga URL'
+      );
     }
 
-    const { html, url } = await getPage(mangaUrl, headers);
+    const { html, url } = await getPage(
+      mangaUrl,
+      headers
+    );
+
     const $ = parse(html);
 
     const results = [];
     const seen = new Set();
 
-    const selectors = [
-      '.wp-manga-chapter a',
-      '.listing-chapters_wrap a',
-      '.chapter-item a',
-      '.version-chap a'
-    ];
+    $('a[href]').each((_, el) => {
+      const node = $(el);
+      const id = absolute(
+        node.attr('href'),
+        url
+      );
 
-    for (const selector of selectors) {
-      $(selector).each((_, el) => {
-        const id = absolute($(el).attr('href'), url);
+      if (!id || seen.has(id)) return;
+      if (!isChapterUrl(id)) return;
 
-        if (!id || seen.has(id)) return;
-        if (!id.startsWith(`${base}/`)) return;
+      const slug = new URL(id).pathname
+        .split('/')
+        .filter(Boolean)
+        .pop();
 
-        seen.add(id);
+      const chapterNumber = slug.match(
+        /-bolum-([\w.-]+)$/i
+      );
 
-        results.push({
-          id,
-          title: clean($(el).text()),
-          source: this.id,
-          language: 'tr'
-        });
+      const title = clean(node.text()) ||
+        (
+          chapterNumber
+            ? `Bölüm ${chapterNumber[1]}`
+            : slug.replace(/-/g, ' ')
+        );
+
+      seen.add(id);
+
+      results.push({
+        id,
+        title,
+        source: this.id,
+        language: 'tr'
       });
-    }
+    });
 
     return results;
   },
 
+  // GET CHAPTER PAGES
   async pages(chapterId) {
-    const chapterUrl = absolute(chapterId, base);
+    const chapterUrl = absolute(
+      chapterId,
+      base
+    );
 
-    if (!chapterUrl.startsWith(`${base}/`)) {
-      throw new Error('Invalid Adonis Fansub chapter URL');
+    if (!isChapterUrl(chapterUrl)) {
+      throw new Error(
+        'Invalid Adonis Fansub chapter URL'
+      );
     }
 
-    const { html, url } = await getPage(chapterUrl, headers);
+    const { html, url } = await getPage(
+      chapterUrl,
+      headers
+    );
+
     const $ = parse(html);
 
     const images = [];
@@ -295,7 +374,9 @@ export const adonisfansub = {
           node.attr('data-src'),
           node.attr('data-lazy-src'),
           node.attr('data-original'),
-          node.attr('src')
+          node.attr('src'),
+          node.attr('srcset')?.split(',')[0]
+            ?.trim().split(/\s+/)[0]
         ];
 
         for (const candidate of candidates) {
@@ -308,7 +389,9 @@ export const adonisfansub = {
 
             if (
               parsed.protocol === 'https:' &&
-              !/logo|avatar|icon|thumbnail/i.test(parsed.pathname)
+              !/logo|avatar|icon|thumbnail/i.test(
+                parsed.pathname
+              )
             ) {
               images.push(image);
             }
