@@ -1,19 +1,27 @@
+
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+
 import { providers, byId } from './providers/index.js';
 import { unique } from './providers/utils.js';
 
 const app = express();
 
+// SECURITY
 app.use(helmet());
+
 app.use(cors({
   origin: process.env.ALLOWED_ORIGIN?.split(',') || true
 }));
-app.use(express.json({ limit: '100kb' }));
 
+app.use(express.json({
+  limit: '100kb'
+}));
+
+// RATE LIMIT
 app.use('/api', rateLimit({
   windowMs: 60_000,
   limit: 60,
@@ -21,24 +29,27 @@ app.use('/api', rateLimit({
   legacyHeaders: false
 }));
 
-app.get('/api/health', (_req, res) =>
+// HEALTH CHECK
+app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'MangaPlay API',
     providers: providers.map(p => p.id)
-  })
-);
+  });
+});
 
-app.get('/api/sources', (_req, res) =>
+// GET SOURCES
+app.get('/api/sources', (_req, res) => {
   res.json(
     providers.map(({ id, label, language }) => ({
       id,
       label,
       language
     }))
-  )
-);
+  );
+});
 
+// SEARCH MANGA
 app.get('/api/manga', async (req, res) => {
   const q = String(req.query.q || '').trim();
 
@@ -62,7 +73,7 @@ app.get('/api/manga', async (req, res) => {
     selected.map(p => p.search(q))
   );
 
-  const items = results.flatMap((r, i) =>
+  const items = results.flatMap(r =>
     r.status === 'fulfilled' ? r.value : []
   );
 
@@ -84,6 +95,7 @@ app.get('/api/manga', async (req, res) => {
   });
 });
 
+// GET MANGA CHAPTERS
 app.get('/api/manga/:source/:id/chapters', async (req, res) => {
   const p = byId(req.params.source);
 
@@ -96,16 +108,26 @@ app.get('/api/manga/:source/:id/chapters', async (req, res) => {
   try {
     const id = decodeURIComponent(req.params.id);
 
+    const items = await p.chapters(id);
+
     res.json({
-      items: await p.chapters(id)
+      items
     });
-  } catch {
+
+  } catch (error) {
+    console.error(
+      `[${req.params.source}] Chapters error:`,
+      error
+    );
+
     res.status(502).json({
-      error: 'Could not load chapters from this source'
+      error: 'Could not load chapters from this source',
+      details: error.message || String(error)
     });
   }
 });
 
+// GET CHAPTER READER PAGES
 app.get('/api/chapters/:source/pages', async (req, res) => {
   const p = byId(req.params.source);
 
@@ -124,18 +146,42 @@ app.get('/api/chapters/:source/pages', async (req, res) => {
   }
 
   try {
+    const items = await p.pages(id);
+
     res.json({
-      items: await p.pages(id)
+      items
     });
-  } catch {
+
+  } catch (error) {
+    console.error(
+      `[${req.params.source}] Reader error:`,
+      error
+    );
+
     res.status(502).json({
-      error: 'Could not load chapter pages from this source'
+      error: 'Could not load chapter pages',
+      details: error.message || String(error)
     });
   }
 });
 
+// 404
+app.use((_req, res) => {
+  res.status(404).json({
+    error: 'Route not found'
+  });
+});
+
+// SERVER
 const port = Number(process.env.PORT || 3000);
 
-app.listen(port, '0.0.0.0', () =>
-  console.log(`MangaPlay API running on http://127.0.0.1:${port}`)
-);
+app.listen(port, '0.0.0.0', () => {
+  console.log(
+    `MangaPlay API running on http://127.0.0.1:${port}`
+  );
+
+  console.log(
+    'Active providers:',
+    providers.map(p => p.id).join(', ')
+  );
+});
