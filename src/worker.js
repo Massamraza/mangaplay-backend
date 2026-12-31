@@ -23,7 +23,6 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // CORS PREFLIGHT
     if (request.method === 'OPTIONS') {
       return new Response(null, {
         status: 204,
@@ -35,7 +34,6 @@ export default {
       return json({ error: 'Method not allowed' }, 405);
     }
 
-    // HEALTH CHECK
     if (path === '/api/health') {
       return json({
         ok: true,
@@ -44,7 +42,6 @@ export default {
       });
     }
 
-    // AVAILABLE SOURCES
     if (path === '/api/sources') {
       return json(
         providers.map(({ id, label, language }) => ({
@@ -55,29 +52,21 @@ export default {
       );
     }
 
-    // SEARCH MANGA
     if (path === '/api/manga') {
       try {
-        const q = String(
-          url.searchParams.get('q') || ''
-        ).trim();
+        const q = String(url.searchParams.get('q') || '').trim();
 
         if (q.length > 100) {
-          return json({
-            error: 'Search query too long'
-          }, 400);
+          return json({ error: 'Search query too long' }, 400);
         }
 
         const source = url.searchParams.get('source');
-
         const selected = source
           ? providers.filter(p => p.id === source)
           : providers;
 
         if (source && !selected.length) {
-          return json({
-            error: 'Unknown source'
-          }, 404);
+          return json({ error: 'Unknown source' }, 404);
         }
 
         const results = await Promise.allSettled(
@@ -97,9 +86,7 @@ export default {
 
             return [{
               source: selected[i].id,
-              message: String(
-                r.reason?.message || r.reason
-              )
+              message: String(r.reason?.message || r.reason)
             }];
           }
 
@@ -116,14 +103,10 @@ export default {
 
       } catch (error) {
         console.error('Search failed:', error);
-
-        return json({
-          error: 'Search failed'
-        }, 500);
+        return json({ error: 'Search failed' }, 500);
       }
     }
 
-    // MANGA CHAPTERS
     const chapterMatch = path.match(
       /^\/api\/manga\/([^/]+)\/([^/]+)\/chapters$/
     );
@@ -132,13 +115,10 @@ export default {
       try {
         const source = decodeURIComponent(chapterMatch[1]);
         const id = decodeURIComponent(chapterMatch[2]);
-
         const provider = byId(source);
 
         if (!provider) {
-          return json({
-            error: 'Unknown source'
-          }, 404);
+          return json({ error: 'Unknown source' }, 404);
         }
 
         return json({
@@ -154,7 +134,6 @@ export default {
       }
     }
 
-    // CHAPTER PAGES
     const pagesMatch = path.match(
       /^\/api\/chapters\/([^/]+)\/pages$/
     );
@@ -165,17 +144,13 @@ export default {
         const provider = byId(source);
 
         if (!provider) {
-          return json({
-            error: 'Unknown source'
-          }, 404);
+          return json({ error: 'Unknown source' }, 404);
         }
 
         const id = url.searchParams.get('id') || '';
 
         if (!id) {
-          return json({
-            error: 'Chapter id is required'
-          }, 400);
+          return json({ error: 'Chapter id is required' }, 400);
         }
 
         return json({
@@ -191,72 +166,109 @@ export default {
       }
     }
 
-    // IMAGE STREAM - REAL DOWNLOAD PROGRESS
+    // IMAGE PROXY
     if (path === '/api/image') {
       try {
         const imageUrl = url.searchParams.get('url');
 
         if (!imageUrl) {
+          return json({ error: 'Image URL required' }, 400);
+        }
+
+        let target;
+
+        try {
+          target = new URL(imageUrl);
+        } catch {
+          return json({ error: 'Invalid image URL' }, 400);
+        }
+
+        if (target.protocol !== 'https:') {
           return json({
-            error: 'Image URL required'
+            error: 'Only HTTPS image URLs are allowed'
           }, 400);
         }
 
-        const target = new URL(imageUrl);
-
-        // Only allow known manga image hosts and image file paths
+        // AGCScanlation
         const isAgcImage =
           target.hostname === 'www.agcscanlation.it' &&
-          /^\/[a-zA-Z0-9_-]+\/cap\.[0-9.]+\/[0-9]+\.(jpg|jpeg|png|webp)$/i.test(target.pathname);
+          /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
+
+        // AceScans
         const isAceScansImage =
           target.hostname === 'acescans.com' &&
           /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
 
-        if (!isAgcImage && !isAceScansImage) {
-          return json({
-            error: 'Invalid image URL'
-          }, 400);
+        // AdonisFansub
+        const isAdonisImage =
+          (
+            target.hostname === 'manga.adonisfansub.com' ||
+            target.hostname.endsWith('.adonisfansub.com')
+          ) &&
+          /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
+
+        if (
+          !isAgcImage &&
+          !isAceScansImage &&
+          !isAdonisImage
+        ) {
+          return json({ error: 'Invalid image URL' }, 400);
         }
 
         const upstream = await fetch(target.href, {
           headers: {
-            'User-Agent': 'Mozilla/5.0'
+            'User-Agent': 'Mozilla/5.0',
+            'Referer': `${target.origin}/`
           },
           redirect: 'follow'
         });
 
         if (!upstream.ok || !upstream.body) {
-          return json({
-            error: 'Image unavailable'
-          }, 502);
+          return json({ error: 'Image unavailable' }, 502);
         }
 
-        // Validate final redirect destination
         const finalUrl = new URL(upstream.url);
 
         const finalHostAllowed =
-          (isAgcImage && finalUrl.hostname === 'www.agcscanlation.it') ||
-          (isAceScansImage && finalUrl.hostname === 'acescans.com');
+          (
+            isAgcImage &&
+            finalUrl.hostname === 'www.agcscanlation.it'
+          ) ||
+          (
+            isAceScansImage &&
+            finalUrl.hostname === 'acescans.com'
+          ) ||
+          (
+            isAdonisImage &&
+            (
+              finalUrl.hostname === 'manga.adonisfansub.com' ||
+              finalUrl.hostname.endsWith('.adonisfansub.com')
+            )
+          );
 
-        if (!finalHostAllowed) {
+        if (
+          !finalHostAllowed ||
+          finalUrl.protocol !== 'https:'
+        ) {
           return json({
             error: 'Invalid image redirect'
           }, 502);
         }
 
+        const contentType =
+          upstream.headers.get('Content-Type') || 'image/jpeg';
+
+        if (!contentType.toLowerCase().startsWith('image/')) {
+          return json({
+            error: 'Upstream did not return an image'
+          }, 502);
+        }
+
         const headers = new Headers(corsHeaders);
 
-        headers.set(
-          'Content-Type',
-          upstream.headers.get('Content-Type') || 'image/jpeg'
-        );
+        headers.set('Content-Type', contentType);
+        headers.set('Cache-Control', 'public, max-age=86400');
 
-        headers.set(
-          'Cache-Control',
-          'public, max-age=86400'
-        );
-
-        // Required for accurate browser download percentage
         const contentLength =
           upstream.headers.get('Content-Length');
 
@@ -278,9 +290,6 @@ export default {
       }
     }
 
-    // NOT FOUND
-    return json({
-      error: 'Not found'
-    }, 404);
+    return json({ error: 'Not found' }, 404);
   }
 };
