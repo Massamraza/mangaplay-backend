@@ -300,6 +300,7 @@ export const adonisfansub = {
 
     $('a[href]').each((_, el) => {
       const node = $(el);
+
       const id = absolute(
         node.attr('href'),
         url
@@ -356,48 +357,101 @@ export const adonisfansub = {
     );
 
     const $ = parse(html);
-
     const images = [];
 
-    const selectors = [
-      '.reading-content img',
-      '.reading-content .page-break img',
-      '.wp-manga-chapter-img',
-      '.reader-area img'
-    ];
+    function addImage(candidate) {
+      if (!candidate) return;
 
-    for (const selector of selectors) {
-      $(selector).each((_, el) => {
-        const node = $(el);
+      const image = absolute(
+        String(candidate)
+          .replace(/&amp;/g, '&')
+          .trim(),
+        url
+      );
 
-        const candidates = [
-          node.attr('data-src'),
-          node.attr('data-lazy-src'),
-          node.attr('data-original'),
-          node.attr('src'),
-          node.attr('srcset')?.split(',')[0]
-            ?.trim().split(/\s+/)[0]
-        ];
+      if (!image) return;
 
-        for (const candidate of candidates) {
-          const image = absolute(candidate, url);
+      try {
+        const parsed = new URL(image);
 
-          if (!image) continue;
+        if (
+          !['https:', 'http:'].includes(parsed.protocol)
+        ) return;
 
-          try {
-            const parsed = new URL(image);
+        if (
+          /logo|avatar|icon|emoji|profile/i.test(
+            parsed.pathname
+          )
+        ) return;
 
-            if (
-              parsed.protocol === 'https:' &&
-              !/logo|avatar|icon|thumbnail/i.test(
-                parsed.pathname
-              )
-            ) {
-              images.push(image);
-            }
-          } catch {}
+        images.push(image);
+      } catch {}
+    }
+
+    // Check all possible image attributes.
+    $('img').each((_, el) => {
+      const node = $(el);
+
+      const attributes = [
+        'src',
+        'data-src',
+        'data-lazy-src',
+        'data-original',
+        'data-url',
+        'data-image',
+        'data-cfsrc',
+        'data-echo',
+        'data-lazyload',
+        'data-flickity-lazyload'
+      ];
+
+      for (const attr of attributes) {
+        addImage(node.attr(attr));
+      }
+
+      // Check srcset candidates.
+      const srcsets = [
+        node.attr('srcset'),
+        node.attr('data-srcset')
+      ];
+
+      for (const srcset of srcsets) {
+        if (!srcset) continue;
+
+        for (const item of srcset.split(',')) {
+          addImage(
+            item.trim().split(/\s+/)[0]
+          );
         }
-      });
+      }
+
+      // Check parent image link.
+      addImage(
+        node.parent('a').attr('href')
+      );
+    });
+
+    // Check image links directly.
+    $('a[href]').each((_, el) => {
+      const href = $(el).attr('href');
+
+      if (
+        href &&
+        /drive\.google\.com|\.jpe?g|\.png|\.webp/i.test(href)
+      ) {
+        addImage(href);
+      }
+    });
+
+    // Check Google Drive URLs embedded in HTML.
+    const driveMatches = html.match(
+      /https?:\\?\/\\?\/drive\.google\.com\\?\/(?:thumbnail|uc)[^"'\\\s<>]+/gi
+    ) || [];
+
+    for (const match of driveMatches) {
+      addImage(
+        match.replace(/\\\//g, '/')
+      );
     }
 
     const uniqueImages = [...new Set(images)];
