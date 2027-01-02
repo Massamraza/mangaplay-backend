@@ -5,7 +5,8 @@ const base = 'https://www.agcscanlation.it';
 
 const headers = {
   referer: `${base}/`,
-  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36'
+  'user-agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36'
 };
 
 function clean(value = '') {
@@ -104,10 +105,7 @@ export const agcscanlation = {
     $('div.containerprogetti div.manga a').each((_, el) => {
       const node = $(el);
 
-      const id = absolute(
-        node.attr('href'),
-        url
-      );
+      const id = absolute(node.attr('href'), url);
 
       if (!id || !validMangaUrl(id)) return;
 
@@ -132,9 +130,7 @@ export const agcscanlation = {
     const mangaUrl = absolute(mangaId, base);
 
     if (!validMangaUrl(mangaUrl)) {
-      throw new Error(
-        'Invalid AGCScanlation manga URL'
-      );
+      throw new Error('Invalid AGCScanlation manga URL');
     }
 
     const { html, url } = await getPage(
@@ -149,10 +145,7 @@ export const agcscanlation = {
     $('div.capitoli_cont a').each((_, el) => {
       const node = $(el);
 
-      const id = absolute(
-        node.attr('href'),
-        url
-      );
+      const id = absolute(node.attr('href'), url);
 
       if (!id || !validChapterUrl(id) || seen.has(id)) {
         return;
@@ -176,14 +169,12 @@ export const agcscanlation = {
     return results;
   },
 
-  // GET CHAPTER PAGES
+  // GET ALL CHAPTER PAGES
   async pages(chapterId) {
     const chapterUrl = absolute(chapterId, base);
 
     if (!validChapterUrl(chapterUrl)) {
-      throw new Error(
-        'Invalid AGCScanlation chapter URL'
-      );
+      throw new Error('Invalid AGCScanlation chapter URL');
     }
 
     const chapter = new URL(chapterUrl);
@@ -191,80 +182,44 @@ export const agcscanlation = {
     const mangaSlug =
       chapter.searchParams.get('nome');
 
-    const chapterNumber =
-      chapter.searchParams.get('numcap');
+    // Always use mobile reader because its HTML
+    // exposes the actual page count (.maxpag).
+    const mobileUrl = new URL('/mob/reader.php', base);
 
-    // First try the original desktop reader.
-    const desktop = await getPage(
-      chapterUrl,
-      headers
+    for (const key of [
+      'nome',
+      'numcap',
+      'nomecompleto'
+    ]) {
+      const value = chapter.searchParams.get(key);
+
+      if (value !== null) {
+        mobileUrl.searchParams.set(key, value);
+      }
+    }
+
+    const { html, url } = await getPage(
+      mobileUrl.href,
+      {
+        ...headers,
+        referer: chapterUrl
+      }
     );
 
-    let $ = parse(desktop.html);
+    const $ = parse(html);
 
-    let pageCount = Number.parseInt(
+    const pageCount = Number.parseInt(
       clean($('.maxpag').first().text()),
       10
     );
 
-    let pageSlug =
+    const pageSlug =
       clean($('#nomemanga').attr('class')) ||
       mangaSlug;
 
-    let pageChapter =
+    const pageChapter =
       clean($('.numcap').first().text()) ||
-      chapterNumber;
-
-    let readerUrl = desktop.url;
-
-    // If desktop reader does not expose page count,
-    // try the mobile reader.
-    if (
-      !Number.isInteger(pageCount) ||
-      pageCount < 1 ||
-      pageCount > 500
-    ) {
-      const mobileUrl = new URL(
-        '/mob/reader.php',
-        base
-      );
-
-      for (const key of [
-        'nome',
-        'numcap',
-        'nomecompleto'
-      ]) {
-        const value = chapter.searchParams.get(key);
-
-        if (value !== null) {
-          mobileUrl.searchParams.set(key, value);
-        }
-      }
-
-      const mobile = await getPage(
-        mobileUrl.href,
-        {
-          ...headers,
-          referer: chapterUrl
-        }
-      );
-
-      $ = parse(mobile.html);
-      readerUrl = mobile.url;
-
-      pageCount = Number.parseInt(
-        clean($('.maxpag').first().text()),
-        10
-      );
-
-      pageSlug =
-        clean($('#nomemanga').attr('class')) ||
-        mangaSlug;
-
-      pageChapter =
-        clean($('.numcap').first().text()) ||
-        chapterNumber;
-    }
+      chapter.searchParams.get('numcap');
 
     if (
       !Number.isInteger(pageCount) ||
@@ -272,7 +227,7 @@ export const agcscanlation = {
       pageCount > 500
     ) {
       throw new Error(
-        'AGCScanlation did not expose a valid page count.'
+        'AGCScanlation: invalid or missing page count'
       );
     }
 
@@ -281,60 +236,42 @@ export const agcscanlation = {
       !/^[0-9]+(?:\.[0-9]+)?$/.test(pageChapter)
     ) {
       throw new Error(
-        'Invalid AGCScanlation page identifiers.'
+        'AGCScanlation: invalid page identifiers'
       );
     }
 
-    // Use the image path exposed by the reader when available.
-    const imageSrc = absolute(
+    // Read the first image URL from the actual reader HTML.
+    const firstImage = absolute(
       $('img.corrente').first().attr('src'),
-      readerUrl
+      url
     );
 
-    let imagePattern = null;
-
-    if (imageSrc) {
-      const escapedSlug = pageSlug.replace(
-        /[.*+?^${}()|[\]\\]/g,
-        '\\$&'
+    if (!firstImage) {
+      throw new Error(
+        'AGCScanlation: reader image URL not found'
       );
-
-      const escapedChapter = pageChapter.replace(
-        /[.*+?^${}()|[\]\\]/g,
-        '\\$&'
-      );
-
-      const pattern = new RegExp(
-        `/${escapedSlug}/cap\\.${escapedChapter}/\\d+\\.(jpg|jpeg|png|webp)(?:\\?.*)?$`,
-        'i'
-      );
-
-      if (pattern.test(imageSrc)) {
-        imagePattern = imageSrc.replace(
-          /\/\d+\.(jpg|jpeg|png|webp)(\?.*)?$/i,
-          '/{page}.$1$2'
-        );
-      }
     }
 
-    // AGC reader uses this page naming convention.
-    const pageUrl = index => {
-      if (imagePattern) {
-        return imagePattern.replace(
-          '{page}',
-          String(index)
-        );
-      }
+    // Keep the actual image extension and URL pattern.
+    const imageMatch = firstImage.match(
+      /^(.*\/)\d+\.(jpg|jpeg|png|webp)(\?.*)?$/i
+    );
 
-      return absolute(
-        `../${pageSlug}/cap.${pageChapter}/${index}.jpg`,
-        readerUrl
+    if (!imageMatch) {
+      throw new Error(
+        'AGCScanlation: unsupported reader image URL'
       );
-    };
+    }
 
+    const imageBase = imageMatch[1];
+    const extension = imageMatch[2];
+    const query = imageMatch[3] || '';
+
+    // Return every page in the chapter.
     return Array.from(
       { length: pageCount },
-      (_, index) => pageUrl(index + 1)
+      (_, index) =>
+        `${imageBase}${index + 1}.${extension}${query}`
     );
   }
 };
