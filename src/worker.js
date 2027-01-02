@@ -1,4 +1,3 @@
-
 import { providers, byId } from './providers/index.js';
 import { unique } from './providers/utils.js';
 
@@ -18,6 +17,26 @@ function json(data, status = 200) {
   });
 }
 
+// Only allow image hosts used by the existing MangaPlay sources.
+function isAllowedImageHost(hostname) {
+  const host = hostname.toLowerCase();
+
+  return (
+    host === 'www.agcscanlation.it' ||
+
+    host === 'acescans.com' ||
+    host === 'www.acescans.com' ||
+    host === 'media.acescans.com' ||
+    host.endsWith('.acescans.com') ||
+
+    host === 'manga.adonisfansub.com' ||
+    host.endsWith('.adonisfansub.com') ||
+
+    host === 'lh3.googleusercontent.com' ||
+    host === 'lh4.googleusercontent.com'
+  );
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
@@ -34,6 +53,7 @@ export default {
       return json({ error: 'Method not allowed' }, 405);
     }
 
+    // HEALTH CHECK
     if (path === '/api/health') {
       return json({
         ok: true,
@@ -42,6 +62,7 @@ export default {
       });
     }
 
+    // SOURCES
     if (path === '/api/sources') {
       return json(
         providers.map(({ id, label, language }) => ({
@@ -52,41 +73,53 @@ export default {
       );
     }
 
+    // MANGA SEARCH
     if (path === '/api/manga') {
       try {
-        const q = String(url.searchParams.get('q') || '').trim();
+        const q = String(
+          url.searchParams.get('q') || ''
+        ).trim();
 
         if (q.length > 100) {
-          return json({ error: 'Search query too long' }, 400);
+          return json({
+            error: 'Search query too long'
+          }, 400);
         }
 
         const source = url.searchParams.get('source');
+
         const selected = source
           ? providers.filter(p => p.id === source)
           : providers;
 
         if (source && !selected.length) {
-          return json({ error: 'Unknown source' }, 404);
+          return json({
+            error: 'Unknown source'
+          }, 404);
         }
 
         const results = await Promise.allSettled(
           selected.map(p => p.search(q))
         );
 
-        const items = results.flatMap(r =>
-          r.status === 'fulfilled' ? r.value : []
+        const items = results.flatMap(result =>
+          result.status === 'fulfilled'
+            ? result.value
+            : []
         );
 
-        const errors = results.flatMap((r, i) => {
-          if (r.status === 'rejected') {
+        const errors = results.flatMap((result, index) => {
+          if (result.status === 'rejected') {
             console.error(
-              `Provider ${selected[i].id} failed:`,
-              r.reason
+              `Provider ${selected[index].id} failed:`,
+              result.reason
             );
 
             return [{
-              source: selected[i].id,
-              message: String(r.reason?.message || r.reason)
+              source: selected[index].id,
+              message: String(
+                result.reason?.message || result.reason
+              )
             }];
           }
 
@@ -96,17 +129,22 @@ export default {
         return json({
           items: unique(
             items,
-            x => `${(x.title || '').toLowerCase()}|${x.language || ''}`
+            item =>
+              `${(item.title || '').toLowerCase()}|${item.language || ''}`
           ),
           errors
         });
 
       } catch (error) {
         console.error('Search failed:', error);
-        return json({ error: 'Search failed' }, 500);
+
+        return json({
+          error: 'Search failed'
+        }, 500);
       }
     }
 
+    // MANGA CHAPTERS
     const chapterMatch = path.match(
       /^\/api\/manga\/([^/]+)\/([^/]+)\/chapters$/
     );
@@ -115,15 +153,18 @@ export default {
       try {
         const source = decodeURIComponent(chapterMatch[1]);
         const id = decodeURIComponent(chapterMatch[2]);
+
         const provider = byId(source);
 
         if (!provider) {
-          return json({ error: 'Unknown source' }, 404);
+          return json({
+            error: 'Unknown source'
+          }, 404);
         }
 
-        return json({
-          items: await provider.chapters(id)
-        });
+        const items = await provider.chapters(id);
+
+        return json({ items });
 
       } catch (error) {
         console.error('Chapters failed:', error);
@@ -134,6 +175,7 @@ export default {
       }
     }
 
+    // CHAPTER PAGES
     const pagesMatch = path.match(
       /^\/api\/chapters\/([^/]+)\/pages$/
     );
@@ -144,18 +186,22 @@ export default {
         const provider = byId(source);
 
         if (!provider) {
-          return json({ error: 'Unknown source' }, 404);
+          return json({
+            error: 'Unknown source'
+          }, 404);
         }
 
         const id = url.searchParams.get('id') || '';
 
         if (!id) {
-          return json({ error: 'Chapter id is required' }, 400);
+          return json({
+            error: 'Chapter id is required'
+          }, 400);
         }
 
-        return json({
-          items: await provider.pages(id)
-        });
+        const items = await provider.pages(id);
+
+        return json({ items });
 
       } catch (error) {
         console.error('Chapter pages failed:', error);
@@ -172,7 +218,9 @@ export default {
         const imageUrl = url.searchParams.get('url');
 
         if (!imageUrl) {
-          return json({ error: 'Image URL required' }, 400);
+          return json({
+            error: 'Image URL required'
+          }, 400);
         }
 
         let target;
@@ -180,7 +228,9 @@ export default {
         try {
           target = new URL(imageUrl);
         } catch {
-          return json({ error: 'Invalid image URL' }, 400);
+          return json({
+            error: 'Invalid image URL'
+          }, 400);
         }
 
         if (target.protocol !== 'https:') {
@@ -189,74 +239,50 @@ export default {
           }, 400);
         }
 
-        // AGCScanlation
-        const isAgcImage =
-          target.hostname === 'www.agcscanlation.it' &&
-          /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
-
-        // AceScans
-        const isAceScansImage =
-          target.hostname === 'acescans.com' &&
-          /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
-
-        // AdonisFansub
-        const isAdonisImage =
-          (
-            target.hostname === 'manga.adonisfansub.com' ||
-            target.hostname.endsWith('.adonisfansub.com')
-          ) &&
-          /\.(jpg|jpeg|png|webp|avif)$/i.test(target.pathname);
-
-        if (
-          !isAgcImage &&
-          !isAceScansImage &&
-          !isAdonisImage
-        ) {
-          return json({ error: 'Invalid image URL' }, 400);
+        // Check original image host.
+        if (!isAllowedImageHost(target.hostname)) {
+          return json({
+            error: 'Image host not allowed'
+          }, 400);
         }
 
         const upstream = await fetch(target.href, {
           headers: {
             'User-Agent': 'Mozilla/5.0',
-            'Referer': `${target.origin}/`
+            'Referer': `${target.origin}/`,
+            'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
           },
           redirect: 'follow'
         });
 
         if (!upstream.ok || !upstream.body) {
-          return json({ error: 'Image unavailable' }, 502);
+          return json({
+            error: 'Image unavailable'
+          }, 502);
         }
 
-        const finalUrl = new URL(upstream.url);
+        // Validate the final redirect destination too.
+        let finalUrl;
 
-        const finalHostAllowed =
-          (
-            isAgcImage &&
-            finalUrl.hostname === 'www.agcscanlation.it'
-          ) ||
-          (
-            isAceScansImage &&
-            finalUrl.hostname === 'acescans.com'
-          ) ||
-          (
-            isAdonisImage &&
-            (
-              finalUrl.hostname === 'manga.adonisfansub.com' ||
-              finalUrl.hostname.endsWith('.adonisfansub.com')
-            )
-          );
-
-        if (
-          !finalHostAllowed ||
-          finalUrl.protocol !== 'https:'
-        ) {
+        try {
+          finalUrl = new URL(upstream.url);
+        } catch {
           return json({
             error: 'Invalid image redirect'
           }, 502);
         }
 
+        if (
+          finalUrl.protocol !== 'https:' ||
+          !isAllowedImageHost(finalUrl.hostname)
+        ) {
+          return json({
+            error: 'Image redirect host not allowed'
+          }, 502);
+        }
+
         const contentType =
-          upstream.headers.get('Content-Type') || 'image/jpeg';
+          upstream.headers.get('Content-Type') || '';
 
         if (!contentType.toLowerCase().startsWith('image/')) {
           return json({
@@ -267,7 +293,10 @@ export default {
         const headers = new Headers(corsHeaders);
 
         headers.set('Content-Type', contentType);
-        headers.set('Cache-Control', 'public, max-age=86400');
+        headers.set(
+          'Cache-Control',
+          'public, max-age=86400'
+        );
 
         const contentLength =
           upstream.headers.get('Content-Length');
@@ -290,6 +319,8 @@ export default {
       }
     }
 
-    return json({ error: 'Not found' }, 404);
+    return json({
+      error: 'Not found'
+    }, 404);
   }
 };
